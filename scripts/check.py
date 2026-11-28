@@ -24,6 +24,7 @@ TOOLING_TESTS_SKIP = {
 # Tests that need build tools beyond Git and Python run in the opt-in
 # host-tools suite instead (CTest runs them too).
 HOST_TOOL_TESTS = {
+    "custom_boss_finish_tests.py": "compiles generated v77/v80 guest functions when available",
     "build_iteration_tests.py": "configures and compiles a scratch CMake/Ninja project",
     "owned_content_identity_tests.py": "runs cmake -P",
 }
@@ -34,9 +35,6 @@ TOOLING_TESTS = tuple(
         if path.name not in TOOLING_TESTS_SKIP and path.name not in HOST_TOOL_TESTS
     )
 )
-# The scripts' own unit tests (scripts/tests/test_*.py) run in tooling too:
-# they need Python only, and nothing else in CI runs most of them.
-SCRIPT_TESTS = tuple(sorted(path.name for path in (ROOT / "scripts/tests").glob("test_*.py")))
 # pinned_bytes_tests.py stays in tooling for its unit tests; its real pre-commit
 # run (which installs hook environments) is gated on this variable, which
 # host-tools sets when it runs the file again.
@@ -104,7 +102,7 @@ def main(argv=None) -> int:
         ],
         "tooling": [
             *([sys.executable, f"runtime-recomp/tests/{test}"] for test in TOOLING_TESTS),
-            *([sys.executable, f"scripts/tests/{test}"] for test in SCRIPT_TESTS),
+            [sys.executable, "-m", "unittest", "discover", "-s", "scripts/tests"],
             [sys.executable, REPLAY_PROBE_TEST],
         ],
         "host-tools": [

@@ -1,7 +1,216 @@
 # Guest hooks: what the runtime adds to N64Recomp output (scripts/guest_hooks.py
 # documents the format). payloads: funcs = DKRRecompiledFuncsV77/V80, owned =
-# the experimental owned game. Every hook applies exactly once per payload.
+# the experimental owned game, camera = the private Camera++ scene kernel
+# (scripts/camera_scene_kernel.py). Every hook applies exactly once per payload.
 schema = 1
+
+# Parallel or coincident checkpoint planes can make the projection non-finite.
+# Keep the last valid progress when no crossing can be established. If the
+# crossing was already accepted, start the new segment at its beginning.
+[[hook]]
+id = "owned-checkpoint-projection"
+function = "checkpoint_is_passed"
+payloads = ["owned"]
+entry = "const gpr checkpoint_output = (gpr)MEM_W(0X14, ctx->r29);"
+[hook.vars.77]
+epilogue = "L_80018C58"
+first_sum = "8001894C"
+second_sum = "80018BE0"
+first_store = "80018974"
+second_store = "80018C08"
+[hook.vars.80]
+epilogue = "L_80018C8C"
+first_sum = "80018980"
+second_sum = "80018C14"
+first_store = "800189A8"
+second_store = "80018C3C"
+[[hook.edits]]
+match = "ctx->f6.fl = DIV_S(ctx->f6.fl, ctx->f8.fl);"
+replace = '''ctx->f6.fl = DIV_S(ctx->f6.fl, ctx->f8.fl);
+    if ((ctx->f6.u32l & 0x7FFFFFFFU) > 0x7F800000U) {
+        if ((MEM_W(0, checkpoint_output) & 0x7FFFFFFFU) > 0x7F800000U)
+            MEM_W(0, checkpoint_output) = 0x3F800000U;
+        ctx->r2 = 1;
+        goto {epilogue};
+    }'''
+[[hook.edits]]
+match = '''ctx->f0.fl = DIV_S(ctx->f4.fl, ctx->f0.fl);
+    // 0x{first_sum}: add.s       $f2, $f12, $f0'''
+replace = '''ctx->f0.fl = DIV_S(ctx->f4.fl, ctx->f0.fl);
+    if ((ctx->f0.u32l & 0x7FFFFFFFU) > 0x7F800000U) {
+        if ((MEM_W(0, checkpoint_output) & 0x7FFFFFFFU) > 0x7F800000U)
+            MEM_W(0, checkpoint_output) = 0x3F800000U;
+        ctx->r2 = 1;
+        goto {epilogue};
+    }
+    // 0x{first_sum}: add.s       $f2, $f12, $f0'''
+[[hook.edits]]
+match = "ctx->f10.fl = DIV_S(ctx->f10.fl, ctx->f4.fl);"
+replace = '''ctx->f10.fl = DIV_S(ctx->f10.fl, ctx->f4.fl);
+    if ((ctx->f10.u32l & 0x7FFFFFFFU) > 0x7F800000U) {
+        MEM_W(0, checkpoint_output) = 0x3F800000U;
+        ctx->r2 = 0;
+        goto {epilogue};
+    }'''
+[[hook.edits]]
+match = "ctx->f0.fl = DIV_S(ctx->f6.fl, ctx->f0.fl);"
+replace = '''ctx->f0.fl = DIV_S(ctx->f6.fl, ctx->f0.fl);
+    if ((ctx->f0.u32l & 0x7FFFFFFFU) > 0x7F800000U) {
+        MEM_W(0, checkpoint_output) = 0x3F800000U;
+        ctx->r2 = 0;
+        goto {epilogue};
+    }'''
+
+# A restored racer can already carry invalid progress. Keep the generated
+# FPU checks and repair only the checkpoint field before it reaches them.
+[[hook]]
+id = "owned-restored-checkpoint-progress"
+function = "func_80059208"
+payloads = ["owned"]
+[[hook.edits]]
+match = "ctx->f6.u32l = MEM_W(ctx->r17, 0XA8);"
+replace = '''ctx->f6.u32l = MEM_W(ctx->r17, 0XA8);
+    if ((ctx->f6.u32l & 0x7FFFFFFFU) > 0x7F800000U) {
+        ctx->f6.u32l = 0x3F800000U;
+        MEM_W(0XA8, ctx->r17) = ctx->f6.u32l;
+    }'''
+
+# Local Time Trial recording and playback have their own input cadence.
+# These hooks are inert outside a prepared solo replay session.
+[[hook]]
+id = "time-trial-launch"
+function = "mode_menu"
+payloads = ["funcs"]
+[[hook.edits]]
+match = "dkr_custom_tracks_auto_boot(rdram, ctx);"
+replace = """
+dkr_custom_tracks_auto_boot(rdram, ctx);
+    { extern void dkr_time_trial_launch(uint8_t*, recomp_context*); dkr_time_trial_launch(rdram, ctx); }
+"""
+
+[[hook]]
+id = "time-trial-vehicle"
+function = "load_level_game"
+payloads = ["funcs"]
+entry = "extern void dkr_time_trial_load_course(uint8_t*, recomp_context*); dkr_time_trial_load_course(rdram, ctx);"
+
+[[hook]]
+id = "time-trial-frame"
+function = "main_game_loop"
+payloads = ["funcs"]
+entry = "extern int dkr_time_trial_frame_begin(uint8_t*, unsigned); { if (dkr_time_trial_frame_begin(rdram, {revision})) { return; } }"
+returns = "extern void dkr_time_trial_frame_end(uint8_t*, unsigned); dkr_time_trial_frame_end(rdram, {revision});"
+
+[[hook]]
+id = "full-game-tracks-menu"
+function = "menu_track_select_init"
+payloads = ["funcs"]
+entry = "extern void dkr_full_game_tracks_menu(uint8_t*, unsigned); dkr_full_game_tracks_menu(rdram, {revision});"
+
+[[hook]]
+id = "time-trial-input"
+function = "input_update"
+payloads = ["funcs"]
+returns = "extern void dkr_time_trial_input(uint8_t*, unsigned); dkr_time_trial_input(rdram, {revision});"
+
+[[hook]]
+id = "time-trial-pause-options"
+function = "menu_pause_init"
+payloads = ["funcs"]
+returns = "extern void dkr_time_trial_pause_options(uint8_t*, unsigned); dkr_time_trial_pause_options(rdram, {revision});"
+
+[[hook]]
+id = "time-trial-pause-entry"
+function = "menu_pause_loop"
+payloads = ["funcs"]
+entry = "extern void dkr_time_trial_resume(uint8_t*, unsigned); dkr_time_trial_resume(rdram, {revision});"
+returns = "extern void dkr_time_trial_pause_action(recomp_context*, unsigned); dkr_time_trial_pause_action(ctx, {revision});"
+
+# Local ghost practice borrows the stock translucent player-ghost object.
+[[hook]]
+id = "practice-ghost-mount"
+function = "timetrial_init_player_ghost"
+payloads = ["funcs"]
+entry = "extern int dkr_practice_ghost_mount(uint8_t*, unsigned); if (dkr_practice_ghost_mount(rdram, {revision})) { ctx->r2 = 0; return; }"
+
+[[hook]]
+id = "practice-ghost-spawned"
+function = "timetrial_init_staff_ghost"
+payloads = ["funcs"]
+entry = "extern void dkr_practice_ghost_spawned(uint8_t*, unsigned); dkr_practice_ghost_spawned(rdram, {revision});"
+
+[[hook]]
+id = "practice-ghost-pose"
+function = "timetrial_ghost_read"
+payloads = ["funcs"]
+entry = "extern int dkr_practice_ghost_pose(uint8_t*, recomp_context*, unsigned); if (dkr_practice_ghost_pose(rdram, ctx, {revision})) return;"
+
+[[hook]]
+id = "practice-ghost-minimap"
+function = "hud_render_general"
+payloads = ["funcs"]
+[[hook.edits]]
+match = "timetrial_player_ghost(rdram, ctx);"
+replace = '''{ extern int dkr_practice_ghost_marker(int);
+    if (dkr_practice_ghost_marker(0)) timetrial_player_ghost(rdram, ctx); else ctx->r2 = 0; }'''
+[[hook.edits]]
+match = "timetrial_ghost_staff(rdram, ctx);"
+replace = '''{ extern int dkr_practice_ghost_marker(int);
+    if (dkr_practice_ghost_marker(1)) timetrial_ghost_staff(rdram, ctx); else ctx->r2 = 0; }'''
+
+# A replay's mixer follows authored updates rather than host retraces.
+[[hook]]
+id = "theatre-audio-clock"
+function = "__amMain"
+payloads = ["funcs"]
+[[hook.edits]]
+match = "__amHandleFrameMsg(rdram, ctx);"
+replace = '''{ extern int dkr_theatre_audio_begin(void); if (!dkr_theatre_audio_begin()) goto L_80002B20; }
+    __amHandleFrameMsg(rdram, ctx);'''
+[[hook.edits]]
+match = "__amHandleDoneMsg(rdram, ctx);"
+replace = '''__amHandleDoneMsg(rdram, ctx);
+    { extern void dkr_theatre_audio_done(void); dkr_theatre_audio_done(); }'''
+
+# These rolls depend on the music channel mask and only set ambience timers.
+[[hook]]
+id = "adventure-parkwarden-music-rng"
+function = "obj_loop_parkwarden"
+payloads = ["funcs"]
+[[hook.edits]]
+match = '''rand_range(rdram, ctx);
+        goto after_91;'''
+replace = '''{ extern void dkr_adventure_presentation_begin(void); extern void dkr_adventure_presentation_end(void); dkr_adventure_presentation_begin(); rand_range(rdram, ctx); dkr_adventure_presentation_end(); }
+        goto after_91;'''
+[[hook.edits]]
+match = '''rand_range(rdram, ctx);
+        goto after_93;'''
+replace = '''{ extern void dkr_adventure_presentation_begin(void); extern void dkr_adventure_presentation_end(void); dkr_adventure_presentation_begin(); rand_range(rdram, ctx); dkr_adventure_presentation_end(); }
+        goto after_93;'''
+
+# The stock car rolls these bits only to enable visual wheel particles.
+[[hook]]
+id = "adventure-car-particle-mask-rng"
+function = "func_8004F7F4"
+payloads = ["funcs"]
+[[hook.edits]]
+match = '''rand_range(rdram, ctx);
+        goto after_30;'''
+replace = '''{ extern void dkr_adventure_presentation_begin(void); extern void dkr_adventure_presentation_end(void); dkr_adventure_presentation_begin(); rand_range(rdram, ctx); dkr_adventure_presentation_end(); }
+        goto after_30;'''
+[[hook.edits]]
+match = '''rand_range(rdram, ctx);
+        goto after_31;'''
+replace = '''{ extern void dkr_adventure_presentation_begin(void); extern void dkr_adventure_presentation_end(void); dkr_adventure_presentation_begin(); rand_range(rdram, ctx); dkr_adventure_presentation_end(); }
+        goto after_31;'''
+
+# Particle pools can change which visual draws are actually evaluated.
+[[hook]]
+id = "adventure-particle-emission-rng"
+function = "obj_trigger_emitter"
+payloads = ["funcs"]
+entry = "extern void dkr_adventure_presentation_begin(void); dkr_adventure_presentation_begin();"
+returns = "extern void dkr_adventure_presentation_end(void); dkr_adventure_presentation_end();"
 
 # Achievements: observe the frame after each main loop pass (achievements).
 [[hook]]
@@ -59,6 +268,94 @@ match = '''    after_7:
 replace = '''    after_7:
     { extern void dkr_custom_tracks_object_map_links(uint8_t*,recomp_context*); dkr_custom_tracks_object_map_links(rdram,ctx); }
     // 0x8000CAC8: lw          $a0, 0x3C($sp)'''
+
+# Custom bosses have no entry in the retail intro/outro table. Skip the lookup
+# before any table read and use retail's rematch finish, including its music,
+# transition and timer. This is offline only: owned resources reject boss maps.
+[[hook]]
+id = "custom-boss-finish"
+function = "racer_boss_finish"
+payloads = ["funcs"]
+entry = '''    int custom_boss_finish = 0;
+'''
+[hook.vars.77]
+lookup_end = "8005CBF8"
+after_music = "8005CC5C"
+rematch = "8005CE1C"
+[hook.vars.80]
+lookup_end = "8005CD98"
+after_music = "8005CDFC"
+rematch = "8005CFBC"
+[[hook.edits]]
+match = 'MEM_W(0X44, ctx->r29) = ctx->r2;'
+replace = '''MEM_W(0X44, ctx->r29) = ctx->r2;
+    extern int dkr_custom_tracks_is_boss_level(int32_t);
+    custom_boss_finish = dkr_custom_tracks_is_boss_level(MEM_BU(ctx->r2, 0X49));
+    if (custom_boss_finish) {
+        ctx->r10 = ctx->r2;
+        ctx->r16 = 0;
+        goto L_{lookup_end};
+    }'''
+[[hook.edits]]
+match = 'ctx->r16 = MEM_B(ctx->r24, 0X1);'
+replace = 'ctx->r16 = custom_boss_finish ? 0 : MEM_B(ctx->r24, 0X1);'
+[[hook.edits]]
+match = 'L_{after_music}:'
+replace = '''L_{after_music}:
+    if (custom_boss_finish) goto dkr_custom_boss_rematch;'''
+[[hook.edits]]
+match = '    // 0x{rematch}: lw          $t8, 0x34($sp)'
+replace = '''dkr_custom_boss_rematch:
+    // 0x{rematch}: lw          $t8, 0x34($sp)'''
+
+# Offline shadow generation uses fixed arrays: 32 vertices, 32 polygons and
+# 120 clip points. Dense custom geometry can overflow them. Refuse a polygon
+# before its append and saturate the final clip group at 24 entries.
+# All three hooks are funcs-only; the owned online payload remains unchanged.
+# func_8002E904, floor shadows: the clipped polygon is at sp+0xD0.
+[[hook]]
+id = "shadow-polygon-budget"
+function = "func_8002E904"
+payloads = ["funcs"]
+[hook.vars.77]
+at = "// 0x8002ED0C: lw          $t5, 0x88($sp)"
+after = "after_2:"
+[hook.vars.80]
+at = "// 0x8002ED4C: lw          $t5, 0x88($sp)"
+after = "after_2:"
+[[hook.edits]]
+match = "{after}\n    {at}"
+replace = "{after}\n    { extern void dkr_shadow_polygon_budget(uint8_t*,recomp_context*); dkr_shadow_polygon_budget(rdram,ctx); }\n    {at}"
+
+# func_8002EEEC, water shadows: the same append, from sp+0xA8.
+[[hook]]
+id = "shadow-water-polygon-budget"
+function = "func_8002EEEC"
+payloads = ["funcs"]
+[hook.vars.77]
+at = "// 0x8002F120: lui         $t5, 0x8012"
+after = "after_1:"
+[hook.vars.80]
+at = "// 0x8002F160: lui         $t5, 0x8012"
+after = "after_1:"
+[[hook.edits]]
+match = "{after}\n    {at}"
+replace = "{after}\n    { extern void dkr_shadow_water_polygon_budget(uint8_t*,recomp_context*); dkr_shadow_water_polygon_budget(rdram,ctx); }\n    {at}"
+
+# func_8002FF6C, the clip: v1 is the new clip point's index, group * 32 + count.
+[[hook]]
+id = "shadow-clip-index"
+function = "func_8002FF6C"
+payloads = ["funcs"]
+[hook.vars.77]
+at = "// 0x8003029C: lwc1        $f8, 0x0($t1)"
+after = "L_8003029C:"
+[hook.vars.80]
+at = "// 0x800302DC: lwc1        $f8, 0x0($t1)"
+after = "L_800302DC:"
+[[hook.edits]]
+match = "{after}\n    {at}"
+replace = "{after}\n    { extern void dkr_shadow_clip_index(uint8_t*,recomp_context*); dkr_shadow_clip_index(rdram,ctx); }\n    {at}"
 
 # Custom vehicles: character events around model and wheel draws.
 [[hook]]
@@ -223,3 +520,31 @@ replace = '''    MEM_W(0X5C, ctx->r29) = ctx->r7;
     // Identical resident models on all peers; graphics stays local.
     if((uint32_t)ctx->r30<=2U)ctx->r5&=~(gpr)12U; // primary-driver-lod-residency-v2: fp is vehicle, a3 is Settings row
     spawn_object(rdram, ctx);'''
+
+# Camera++ scene kernel: the native road-wheel scope around the private copies
+# of the model and wheel draws (events 200 to 203, vehicle_lighting/road_wheels.h).
+[[hook]]
+id = "camera-road-wheel-model"
+function = "render_3d_model"
+payloads = ["camera"]
+entry = '''    dkr_road_wheel_call road_call={0};
+    road_call.event=200;
+    road_call.object=(uint32_t)ctx->r4;
+    road_call.intensity={symbol:gCurrentLightIntensity}U;
+    road_call.inverse_view={symbol:gInverseViewMatrixF}U;
+    road_call.viewport_layout={symbol:gViewportLayout}U;
+    dkr_native_road_wheel_scope(rdram,0x1000000U,&road_call);
+'''
+returns = '''road_call.event=201;dkr_native_road_wheel_scope(rdram,0x1000000U,&road_call);'''
+
+[[hook]]
+id = "camera-road-wheel-sprite"
+function = "render_sprite_billboard"
+payloads = ["camera"]
+entry = '''    dkr_road_wheel_call road_call={0};
+    road_call.event=202;
+    road_call.object=(uint32_t)ctx->r7;
+    road_call.holder=(uint32_t)ctx->r4;road_call.sprite=MEM_W(16,ctx->r29);road_call.flags=MEM_W(20,ctx->r29);
+    dkr_native_road_wheel_scope(rdram,0x1000000U,&road_call);
+'''
+returns = '''road_call.event=203;dkr_native_road_wheel_scope(rdram,0x1000000U,&road_call);'''
